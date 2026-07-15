@@ -1,17 +1,15 @@
 package main
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
 func TestRootHandler(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "Hello from agentic-test!")
-	})
+	mux.HandleFunc("/", rootHandler)
 
 	req := httptest.NewRequest("GET", "/", nil)
 	w := httptest.NewRecorder()
@@ -24,10 +22,7 @@ func TestRootHandler(t *testing.T) {
 
 func TestHealthzHandler(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		fmt.Fprintln(w, "ok")
-	})
+	mux.HandleFunc("/healthz", healthzHandler)
 
 	req := httptest.NewRequest("GET", "/healthz", nil)
 	w := httptest.NewRecorder()
@@ -36,7 +31,15 @@ func TestHealthzHandler(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Errorf("got status %d, want %d", w.Code, http.StatusOK)
 	}
-	if got := w.Body.String(); got != "ok\n" {
-		t.Errorf("got body %q, want %q", got, "ok\n")
+
+	contentType := w.Header().Get("Content-Type")
+	if contentType != "application/json" {
+		t.Errorf("got Content-Type %q, want %q", contentType, "application/json")
+	}
+
+	expected := `{"status":"ok"}`
+	got := strings.TrimSpace(w.Body.String())
+	if got != expected {
+		t.Errorf("got body %q, want %q", got, expected)
 	}
 }

@@ -2,21 +2,22 @@ STATUS: READY
 
 ## 1. Goal
 
-Add a `/healthz` HTTP endpoint to the existing Go web server. This endpoint should return an HTTP 200 status with a body indicating the service is healthy, following the standard Kubernetes/cloud-native health check convention.
+Add a `GET /healthz` endpoint to the HTTP server that returns HTTP 200 with a JSON body `{"status":"ok"}`. This is a standard health-check route used by orchestrators (Kubernetes, load balancers) to determine whether the service is ready to receive traffic.
 
 ## 2. Context
 
-The project is a minimal Go HTTP server in a single file:
+The project is a minimal Go HTTP server with a single source file and test file:
 
-- **`main.go`**: Registers a root handler (`/`) on the default `http.ServeMux` via `http.HandleFunc`, then starts the server with `http.ListenAndServe`. The handler is defined inline as an anonymous function.
-- **`main_test.go`**: Tests the root handler by creating a local `http.NewServeMux()`, registering the same handler, and using `httptest.NewRequest` / `httptest.NewRecorder` to assert a 200 status code.
-- **No external dependencies** — the project uses only the Go standard library (`fmt`, `log`, `net/http`, `os`).
-- The handler logic is duplicated between `main.go` (registered on the default mux) and `main_test.go` (registered on a local mux). The test does not exercise the actual handler registered in `main.go`.
+- **`main.go`** — Uses `net/http.HandleFunc` to register a root handler on the default `http.DefaultServeMux`, then calls `http.ListenAndServe`. The handler logic is defined inline as an anonymous function (line 16). The server listens on the port from `$PORT` or defaults to `8080`.
+- **`main_test.go`** — Tests the root handler by creating a local `http.NewServeMux()`, registering the same handler, and asserting a 200 status code via `httptest`.
+- **`go.mod`** — Module `github.com/rccrdpccl/agentic-test`, Go 1.25, no external dependencies.
+
+The codebase currently registers handlers as anonymous functions directly in `main()` and in test setup. There is no shared handler variable or router abstraction.
 
 ## 3. Files to Modify
 
-- **`main.go`** — Register a new `/healthz` handler on the default mux alongside the existing `/` handler.
-- **`main_test.go`** — Add a test for the `/healthz` endpoint to verify it returns 200 and the expected body.
+- **`main.go`** — Register a new `/healthz` handler alongside the existing `/` handler, and extract handlers into named functions so both production code and tests reference the same logic.
+- **`main_test.go`** — Add a test for the `/healthz` endpoint and refactor existing tests to use the extracted handler functions.
 
 ## 4. New Files to Create
 
@@ -24,31 +25,41 @@ None.
 
 ## 5. Implementation Steps
 
-1. **Define the healthz handler in `main.go`.**
-   Add a new `http.HandleFunc("/healthz", ...)` call in `main()`, before the `log.Printf` / `http.ListenAndServe` block. The handler should:
-   - Set the `Content-Type` header to `text/plain; charset=utf-8`.
-   - Write HTTP 200 (the default, so no explicit `WriteHeader` needed unless we want clarity).
-   - Write `"ok"` as the response body.
-
+1. **Extract the root handler into a named function in `main.go`.**
+   Create a package-level function so tests can reference the same handler without duplicating the logic:
    ```go
-   http.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-       w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-       fmt.Fprintln(w, "ok")
-   })
+   func rootHandler(w http.ResponseWriter, r *http.Request) {
+       fmt.Fprintln(w, "Hello from agentic-test!")
+   }
    ```
 
-2. **Add `TestHealthzHandler` in `main_test.go`.**
-   Follow the same pattern as `TestRootHandler`: create a local `http.ServeMux`, register the `/healthz` handler, send a GET request via `httptest`, and assert:
-   - Status code is `200`.
-   - Response body is `"ok\n"` (since `fmt.Fprintln` appends a newline).
+2. **Add a `healthzHandler` function in `main.go`.**
+   ```go
+   func healthzHandler(w http.ResponseWriter, r *http.Request) {
+       w.Header().Set("Content-Type", "application/json")
+       w.WriteHeader(http.StatusOK)
+       fmt.Fprintln(w, `{"status":"ok"}`)
+   }
+   ```
 
+3. **Update `main()` to register both handlers.**
+   Replace the inline anonymous function on line 16 with:
+   ```go
+   http.HandleFunc("/", rootHandler)
+   http.HandleFunc("/healthz", healthzHandler)
+   ```
+
+4. **Refactor `TestRootHandler` in `main_test.go`.**
+   Instead of re-declaring an anonymous handler, register `rootHandler` on the test mux:
+   ```go
+   mux.HandleFunc("/", rootHandler)
+   ```
+
+5. **Add `TestHealthzHandler` in `main_test.go`.**
    ```go
    func TestHealthzHandler(t *testing.T) {
        mux := http.NewServeMux()
-       mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-           w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-           fmt.Fprintln(w, "ok")
-       })
+       mux.HandleFunc("/healthz", healthzHandler)
 
        req := httptest.NewRequest("GET", "/healthz", nil)
        w := httptest.NewRecorder()
@@ -57,50 +68,32 @@ None.
        if w.Code != http.StatusOK {
            t.Errorf("got status %d, want %d", w.Code, http.StatusOK)
        }
-       if got := w.Body.String(); got != "ok\n" {
-           t.Errorf("got body %q, want %q", got, "ok\n")
+
+       contentType := w.Header().Get("Content-Type")
+       if contentType != "application/json" {
+           t.Errorf("got Content-Type %q, want %q", contentType, "application/json")
+       }
+
+       expected := `{"status":"ok"}`
+       got := strings.TrimSpace(w.Body.String())
+       if got != expected {
+           t.Errorf("got body %q, want %q", got, expected)
        }
    }
    ```
-
-**Optional improvement (not required by the ticket but worth noting):** The current pattern duplicates handler logic between `main.go` and tests. A cleaner approach would be to extract handlers into named functions (e.g., `rootHandler`, `healthzHandler`) and register those in both `main()` and the tests. This eliminates duplication and ensures tests exercise the actual handler code. The implementer may choose to do this if it aligns with the project's direction, but the minimal change described above is sufficient.
+   This requires adding `"strings"` to the import block in `main_test.go`.
 
 ## 6. Verification Criteria
 
-1. **Run the existing tests to confirm no regression:**
-   ```bash
-   go test ./...
-   ```
-   Expected: all tests pass (including the existing `TestRootHandler`).
-
-2. **Run the new `TestHealthzHandler` specifically:**
-   ```bash
-   go test -run TestHealthzHandler -v ./...
-   ```
-   Expected: `PASS` with the test function listed.
-
-3. **Manual smoke test:**
-   ```bash
-   go run . &
-   curl -i http://localhost:8080/healthz
-   ```
-   Expected response:
-   ```
-   HTTP/1.1 200 OK
-   Content-Type: text/plain; charset=utf-8
-   
-   ok
-   ```
-
-4. **Confirm the root endpoint still works:**
-   ```bash
-   curl http://localhost:8080/
-   ```
-   Expected: `Hello from agentic-test!`
+- **`go build ./...`** compiles without errors.
+- **`go vet ./...`** reports no issues.
+- **`go test ./...`** passes, including both `TestRootHandler` and `TestHealthzHandler`.
+- **Manual smoke test**: run `go run .`, then:
+  - `curl http://localhost:8080/healthz` returns HTTP 200 with `Content-Type: application/json` and body `{"status":"ok"}`.
+  - `curl http://localhost:8080/` still returns `Hello from agentic-test!` (no regression).
 
 ## 7. Risks and Edge Cases
 
-- **Handler duplication:** The existing test pattern duplicates handler logic rather than testing the registered handlers. The new test follows this same pattern for consistency. If the handler logic in `main.go` diverges from the test's copy, the test won't catch the bug. Consider extracting handlers into named functions as a follow-up.
-- **No readiness vs. liveness distinction:** The ticket only asks for `/healthz`. In production Kubernetes setups, you'd typically have both `/healthz` (liveness) and `/readyz` (readiness). This is out of scope for the current ticket but worth considering in the future.
-- **Method restriction:** The endpoint responds to all HTTP methods (GET, POST, etc.). If the implementer wants to restrict it to GET only, they'd need to check `r.Method` in the handler. This is not required by the ticket.
-- **Low risk overall:** This is a straightforward additive change with no impact on existing functionality.
+- **Trailing-slash routing**: Go's `net/http` default mux treats `/healthz` and `/healthz/` differently. The ticket asks for `/healthz` only; `/healthz/` will fall through to the root handler and return the root response. This is standard behavior and unlikely to matter, but if strict matching is needed, a note should be added.
+- **No dependency on external state**: The health endpoint returns a static `{"status":"ok"}`. If deeper health checks (database connectivity, downstream services) are needed later, the handler can be extended, but for this ticket a static response is appropriate.
+- **No `encoding/json` usage**: The response is a static string, so `encoding/json` marshaling is unnecessary overhead. If the response body grows more complex in the future, switch to `json.NewEncoder(w).Encode(...)`.
