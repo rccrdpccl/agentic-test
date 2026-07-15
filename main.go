@@ -7,16 +7,21 @@ import (
 	"os"
 )
 
+func RootHandler(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Hello from agentic-test!")
+}
+
 func main() {
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
 
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "Hello from agentic-test!")
-	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", RootHandler)
+
+	handler := LoggingMiddleware(mux)
 
 	log.Printf("Listening on :%s", port)
-	log.Fatal(http.ListenAndServe(":"+port, nil))
+	log.Fatal(http.ListenAndServe(":"+port, handler))
 }
